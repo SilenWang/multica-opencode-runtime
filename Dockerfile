@@ -160,9 +160,9 @@ USER ubuntu
 WORKDIR /home/ubuntu
 
 # 创建目录否则映射进来会变成root
-# multica 固定 0.13.0：DSH runtime 的探测/注册（MULTICA_DSH_*、dsh_profile.go）从 0.13.0
-# 才进入稳定版，0.11.x 及更早的 daemon 不会把 dsh 列进 agents。升级 multica 时确认新
-# 版本仍支持 DSH 再改这里。
+# multica 固定 0.13.0 作为本次验证版本。0.11.1 二进制同样包含 MULTICA_DSH_* /
+# dshMulticaProfilePresent / dshProfileBundleSpecs 等 DSH 符号（本次核对），不能据此断言
+# 旧版本不支持 dsh。固定版本只是让镜像与已验证的组合保持一致；升级时重跑 DSH 验收。
 RUN pixi global install -c https://prefix.dev/sylens opencode 'multica=0.13.0' \
     && mkdir -p /home/ubuntu/.local/share/opencode \
     && dsh plugin --profile multica add /opt/dsh-bundles/current.tgz \

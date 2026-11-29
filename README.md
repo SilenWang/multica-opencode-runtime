@@ -27,7 +27,7 @@
 | Node.js | v22.23.2 | 官方 tarball 解压到 `/usr/local` | 供 npm 全局工具、ponytail 的 hooks 使用 |
 | npm | 10.9.8 | 随 Node | registry 设为 `registry.npmmirror.com`，`@tencent-ai` 走腾讯镜像 |
 | pnpm | 12.4.1 | `npm -g` | |
-| multica | 0.13.0 | `pixi global`（channel `https://prefix.dev/sylens`，固定版本） | Runtime 本体：自动登录并启动 daemon；0.13.0 起才会探测/注册 DSH |
+| multica | 0.13.0 | `pixi global`（channel `https://prefix.dev/sylens`，固定版本） | Runtime 本体：自动登录并启动 daemon；固定为本次验证版本（0.11.1 二进制同样含 `MULTICA_DSH_*` 等 DSH 符号） |
 | opencode | 1.18.30 | `pixi global`（同上 channel） | |
 | Codex CLI | 0.154.0 | `npm -g @openai/codex` | |
 | CLIProxyAPI | 7.2.146 | GitHub Release 固定版本 + SHA256 校验 → `/usr/local/bin/cliproxyapi` | Codex responses → chat/completions 协议桥接 |
@@ -321,7 +321,7 @@ reasonix run --model deepseek "..."        # 切到 DeepSeek 官方
 
 ### DeepSeek Harness（DSH）
 
-容器预装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) CLI 和 Multica 的 DSH runtime 桥接。启动时 `setup_dsh` 会配置好独立的 `multica` profile；multica daemon（0.13.0+）发现 PATH 上的 `dsh` 后，注册一个 provider 为 `dsh` 的 runtime，之后即可在 Multica 里把 agent 切到它或直接派任务。
+容器预装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) CLI 和 Multica 的 DSH runtime 桥接。启动时 `setup_dsh` 会配置好独立的 `multica` profile；multica daemon 发现 PATH 上的 `dsh` 后，注册一个 provider 为 `dsh` 的 runtime，之后即可在 Multica 里把 agent 切到它或直接派任务。
 
 **版本与来源**
 
@@ -329,11 +329,21 @@ reasonix run --model deepseek "..."        # 切到 DeepSeek 官方
 | --- | --- | --- |
 | dsh CLI | `@deepseek-ai/dsh@0.2.2-rc.5`（npm，固定版本） | 镜像构建时 `npm -g` 安装，落在 `/usr/local/bin/dsh` |
 | 桥接 | `@multica-ai/dsh-runtime@0.2.0-private.2` | 上游 `multica-ai/dsh-multica-runtime` 没有发布到 npm；从 fork `SilenWang/dsh-multica-runtime` 的 `5c2a880` 构建（含 DSH 0.2.2 `waitForTreeWork` 兼容修复，见 SIL-1042），构建产物同时留在 `/opt/dsh-bundles/` |
-| multica | 0.13.0（固定版本） | 0.13.0 起 daemon 才探测/注册 `dsh`（与 SIL-1042 排查的桌面版同一套逻辑） |
+| multica | 0.13.0（固定版本） | 镜像固定为本次验证版本。0.11.1 二进制同样包含 `MULTICA_DSH_*`、`dshMulticaProfilePresent` 等 DSH 符号，不能据此断言旧版本不支持 dsh |
+
+固定 multica 0.13.0 只是让镜像与本次验证的组合保持一致。当前 0.11.1 容器没有注册 dsh 的直接可验证原因是镜像里没有 dsh CLI（`command -v dsh` 无输出），而不是 daemon 版本。DSH 符号可在当前 0.11.1 容器里复现：
+
+```bash
+command -v dsh                                                       # 无输出：镜像未装 dsh
+grep -a -o 'MULTICA_DSH_[A-Z_]*' "$(command -v multica)" | sort -u   # 含 PATH / MODEL / PLUGIN_PATH / PROFILE_BUNDLE / SESSION_ROOT
+grep -a -c dshMulticaProfilePresent "$(command -v multica)"          # 1
+```
 
 **模型**
 
 `multica` 是独立的 DSH profile，**不继承桌面版 profile 的配置**。容器启动时按 `$NEW_API_BASE_URL/v1/models` 动态生成 `~/.dsh/profiles/multica/cordis.patch.yml`（`llm-pi-ai` 的 `new-api` 路由），端点失败时回退 `deepseek-v4-flash` / `deepseek-v4.1-flash` / `qwen3.8-flash-next` / `kimi-k3`。`deepseek-v4.1-flash` 与 `kimi-k3` 显式声明 `input: [text, image]`（网关的 `/v1/models` 不带能力字段）。DeepSeek 官方的模型由 base 自带的 `llm-deepseek` 路由提供，使用 `DEEPSEEK_TOKEN`。
+
+本次实测（默认路径，不设 `DSH_MODELS`，网关 `/v1/models` 返回 7 个）：`--list-models` 共 **9 个** —— 2 个 `deepseek-official/*` + 7 个 `new-api/*`（`deepseek-v4-flash`、`deepseek-v4.1-flash`、`inkling-2-mini`、`inkling-2-mini-sq-10`、`kimi-k3`、`qwen3.8-flash-next`、`qwen3.8-flash-next-iq2_xs`）。若用 `DSH_MODELS` 钉住上面回退的 4 个模型，则 `--list-models` 为 6 个（2 + 4）。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
