@@ -49,13 +49,41 @@ RUN curl -fsSL --connect-timeout 10 --max-time 300 \
 # preset 是 workspace-write，reasonix 会用 bubblewrap 把每条 bash 关进沙箱。容器里
 # 因此必须能真正运行 bwrap（见 Dockerfile 的 bubblewrap 依赖与 docker-compose.yml 的
 # security_opt / cap_add），否则 preset 会 fail closed，任何 bash 调用都拿不到 shell。
+#
+# DSH（DeepSeek Harness）CLI 从 npm 安装并固定版本：Multica 只把 PATH 上的 dsh 注册成
+# runtime，而 DSH 的预发布版行为随版本变化，所以不跟随 latest。
+# 注意 engines：@deepseek-ai/dsh@0.2.2-rc.5 声明 node >=24.9.0，而镜像里的 Node 是
+# 22.23.2（Codex/Reasonix/ego-browser 都按 Node 22 验证过）。npm 只报 EBADENGINE 警告，
+# 实测该版本在 Node 22.23.2 下能完整 boot profile、发现模型并跑完一轮会话（SIL-1047），
+# 因此保留 Node 22；升级 DSH 版本时要同步验证/升级 Node，否则运行时可能用到 24 的 API。
+ARG DSH_VERSION=0.2.2-rc.5
 RUN npm config set registry https://registry.npmmirror.com && \
     npm config set @tencent-ai:registry https://mirrors.tencent.com/npm/ && \
-    npm install -g \
+    npm install -g --engine-strict=false \
         @openai/codex \
         pnpm \
         reasonix \
+        "@deepseek-ai/dsh@${DSH_VERSION}" \
     && npm cache clean --force
+
+# Multica DSH runtime bundle（@multica-ai/dsh-runtime）：Multica 与 DSH 之间的 JSONL 桥接，
+# 没有发布到 npm，只能从源码构建。这里固定 fork 的提交（含 DSH 0.2.2 的
+# waitForChildren → waitForTreeWork 兼容修复，见 SIL-1042），构建出 tarball 供
+# 镜像内的 multica profile 安装，同时保留在 /opt/dsh-bundles 供容器启动时自愈重装。
+# 升级 DSH 或桥接时同时改 DSH_VERSION / DSH_RUNTIME_REF 并重新构建镜像。
+ARG DSH_RUNTIME_REPO=https://github.com/SilenWang/dsh-multica-runtime
+ARG DSH_RUNTIME_REF=5c2a88079064a5d26ffd63a1853010feef41a828
+RUN set -eux; \
+    mkdir -p /opt/dsh-bundles; \
+    git clone "${DSH_RUNTIME_REPO}" /opt/dsh-multica-runtime; \
+    cd /opt/dsh-multica-runtime; \
+    git checkout --detach "${DSH_RUNTIME_REF}"; \
+    pnpm install --frozen-lockfile; \
+    pnpm build; \
+    pnpm pack --pack-destination /opt/dsh-bundles; \
+    ln -sf "$(ls /opt/dsh-bundles/*.tgz | head -1)" /opt/dsh-bundles/current.tgz; \
+    rm -rf /opt/dsh-multica-runtime/node_modules; \
+    ls -l /opt/dsh-bundles
 
 # 预装 ponytail（lazy senior dev 规则集，MIT），仅由 Codex 使用且默认不开启
 # 固定 tag 保证可复现（保留 .git，codex 可用本地路径 marketplace 离线安装插件）
@@ -132,8 +160,13 @@ USER ubuntu
 WORKDIR /home/ubuntu
 
 # 创建目录否则映射进来会变成root
-RUN pixi global install -c https://prefix.dev/sylens opencode multica \
-    && mkdir -p /home/ubuntu/.local/share/opencode
+# multica 固定 0.13.0 作为本次验证版本。0.11.1 二进制同样包含 MULTICA_DSH_* /
+# dshMulticaProfilePresent / dshProfileBundleSpecs 等 DSH 符号（本次核对），不能据此断言
+# 旧版本不支持 dsh。固定版本只是让镜像与已验证的组合保持一致；升级时重跑 DSH 验收。
+RUN pixi global install -c https://prefix.dev/sylens opencode 'multica=0.13.0' \
+    && mkdir -p /home/ubuntu/.local/share/opencode \
+    && dsh plugin --profile multica add /opt/dsh-bundles/current.tgz \
+    && dsh --profile multica --probe | grep -q '"protocol_version":1'
 
 # BioMCP（genomoncology/biomcp）：用官方安装脚本装 Rust 单文件二进制。
 # 脚本自带架构检测与 SHA256 校验，落在 ~/.local/bin（下面的 ENV PATH 已包含），
@@ -151,6 +184,7 @@ RUN curl -fsSL https://biomcp.org/install.sh -o /tmp/biomcp-install.sh \
 COPY scripts/entrypoint.sh /entrypoint.sh
 COPY scripts/codex-models.json /codex-models.json
 COPY scripts/cliproxy-models.mjs /cliproxy-models.mjs
+COPY scripts/dsh-models.mjs /dsh-models.mjs
 COPY scripts/codex-trust-plugin-hooks.mjs /codex-trust-plugin-hooks.mjs
 COPY scripts/opencode-mcp.mjs /opencode-mcp.mjs
 
