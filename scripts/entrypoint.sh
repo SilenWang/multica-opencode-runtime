@@ -117,7 +117,113 @@ REASONIX_CONFIG
     echo "Reasonix integration ready (providers: deepseek + newapi, default_model: ${reasonix_default_model})."
 }
 
+# 1.1 配置 DSH（DeepSeek Harness）
+#
+# Multica 的 daemon 只把 PATH 上能解析到的 agent CLI 注册成 runtime（SIL-1042 的结论；
+# 桌面版就是因为 dsh 不在 PATH 而完全没被探测到）。镜像里已把 dsh 装到 /usr/local/bin，
+# 这里再把 Multica 侧需要的东西准备好：
+#   - `multica` profile 里的 @multica-ai/dsh-runtime 桥接（镜像构建时已装，丢了就自愈）；
+#   - 网关凭据写入 ~/.dsh/.env（DSH 凭据查找链的一层，权限 600，不进配置文件）；
+#   - `llm-pi-ai` 的 new-api 路由与模型清单，启动时从 /v1/models 动态生成；
+#   - 默认模型通过 MULTICA_DSH_MODEL 交给 daemon（Multica 侧设置）。
+#
+# DSH 的 `multica` 是独立 profile，不继承桌面版的配置；模型必须显式列在 profile 的
+# cordis.patch.yml 里，否则 Multica 里只能看到 DeepSeek 官方模型（SIL-1042 的第二个坑）。
+setup_dsh() {
+    local profile="${DSH_PROFILE:-multica}"
+    local dsh_home="${DSH_HOME:-/home/ubuntu/.dsh}"
+    local bundle_dir="/opt/dsh-bundles"
+    local patch="$dsh_home/profiles/$profile/cordis.patch.yml"
+    local default_model_file="$dsh_home/.default-model"
+
+    if ! command -v dsh > /dev/null 2>&1; then
+        echo "WARNING: dsh 未安装，跳过 DSH 配置。"
+        return 0
+    fi
+
+    mkdir -p "$dsh_home"
+
+    # 1) Multica runtime bundle：镜像里已装进 ~/.dsh/profiles/multica；如果 ~/.dsh 被
+    #    挂载覆盖或清理，用随镜像打包的 tarball 重装。还失败就把 bundle 交给 daemon，
+    #    让 Multica 自己安装（MULTICA_DSH_PROFILE_BUNDLE）。
+    if [ ! -e "$dsh_home/profiles/$profile/node_modules/@multica-ai/dsh-runtime/package.json" ]; then
+        local bundle
+        bundle="$(ls -1 "$bundle_dir"/*.tgz 2> /dev/null | head -1)"
+        if [ -n "$bundle" ]; then
+            echo "DSH profile $profile 缺少 Multica runtime bundle，安装 $bundle ..."
+            if ! dsh plugin --profile "$profile" add "$bundle" > /dev/null 2>&1; then
+                echo "WARNING: DSH runtime bundle 安装失败；改由 daemon 自动安装。"
+                export MULTICA_DSH_PROFILE_BUNDLE="$bundle"
+                return 0
+            fi
+        else
+            echo "WARNING: 未找到 DSH runtime bundle（$bundle_dir/*.tgz），跳过 DSH 配置。"
+            return 0
+        fi
+    fi
+
+    # 2) 凭据：DSH 的查找顺序是 ~/.dsh/.credentials.yaml > 启动环境 > 项目 .env >
+    #    ~/.dsh/.env。用 home .env 而不是把 key 写进 cordis.patch.yml（配置会被日志/
+    #    审计看到），也不依赖 daemon 进程 env（daemon 重启后仍可用）。
+    if [ -n "${DEEPSEEK_TOKEN:-}" ] || [ -n "${NEW_API_TOKEN:-}" ]; then
+        local old_umask
+        old_umask="$(umask)"
+        umask 077
+        {
+            if [ -n "${DEEPSEEK_TOKEN:-}" ]; then
+                printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_TOKEN"
+            fi
+            if [ -n "${NEW_API_TOKEN:-}" ]; then
+                printf 'NEW_API_API_KEY=%s\n' "$NEW_API_TOKEN"
+            fi
+            :
+        } > "$dsh_home/.env"
+        umask "$old_umask"
+        chmod 600 "$dsh_home/.env" 2> /dev/null || true
+    fi
+
+    # 3) new-api 路由的模型清单。模型不写死：优先 DSH_MODELS，其次网关 /v1/models，
+    #    端点不可用时回退脚本内置列表（与 README 的 New-API 模型一致）。
+    if [ -n "${NEW_API_TOKEN:-}" ]; then
+        local patch_tmp="$patch.tmp"
+        local -a model_args=(
+            --base-url "${NEW_API_BASE_URL:-http://192.168.8.228:3000}"
+            --token "$NEW_API_TOKEN"
+            --fallback "deepseek-v4-flash,deepseek-v4.1-flash,qwen3.8-flash-next,kimi-k3"
+            --default-out "$default_model_file"
+        )
+        if [ -n "${DSH_MODELS:-}" ]; then
+            model_args+=(--models "$DSH_MODELS")
+        fi
+        if node /dsh-models.mjs "${model_args[@]}" > "$patch_tmp"; then
+            mv "$patch_tmp" "$patch"
+            echo "DSH new-api 模型清单已写入 $patch。"
+        else
+            rm -f "$patch_tmp"
+            echo "WARNING: 生成 DSH 模型清单失败，保留现有 $patch。"
+        fi
+    fi
+
+    # 4) Multica 侧默认模型：DSH_MODEL 显式优先，否则用 new-api 清单里的第一个模型。
+    #    daemon 读取 MULTICA_DSH_MODEL 作为该 runtime 的默认模型（路由限定 id）。
+    if [ -n "${DSH_DEFAULT_MODEL:-}" ]; then
+        export MULTICA_DSH_MODEL="$DSH_DEFAULT_MODEL"
+    elif [ -r "$default_model_file" ]; then
+        export MULTICA_DSH_MODEL="$(head -1 "$default_model_file")"
+    fi
+
+    # 5) 启动前自检：bundle 必须能加载并返回 protocol_version 1，否则 daemon 会跳过注册
+    #    （"DSH Multica runtime profile speaks another protocol"）。
+    if dsh --profile "$profile" --probe 2> /dev/null | grep -q '"protocol_version":1'; then
+        echo "DSH multica profile 就绪（默认模型: ${MULTICA_DSH_MODEL:-DSH 内置默认}）。"
+    else
+        echo "WARNING: dsh --profile $profile --probe 未通过，Multica 可能不会注册 DSH runtime。"
+        export MULTICA_DSH_PROFILE_BUNDLE="$(ls -1 "$bundle_dir"/*.tgz 2> /dev/null | head -1)"
+    fi
+}
+
 setup_reasonix
+setup_dsh
 
 # 3. 写入 opencode auth.json（所有可用的 provider key）
 echo "写入 opencode auth.json"
