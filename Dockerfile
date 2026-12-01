@@ -57,14 +57,40 @@ RUN curl -fsSL --connect-timeout 10 --max-time 300 \
 # 实测该版本在 Node 22.23.2 下能完整 boot profile、发现模型并跑完一轮会话（SIL-1047），
 # 因此保留 Node 22；升级 DSH 版本时要同步验证/升级 Node，否则运行时可能用到 24 的 API。
 ARG DSH_VERSION=0.2.2-rc.5
+# 除 @openai 外仍走 npmmirror。@openai/codex 的平台二进制（@openai/codex-linux-x64）
+# 是 optional dependency，用 alias 形式指向同一发布包里带平台后缀的版本
+# （npm:@openai/codex@<version>-linux-x64）。npmmirror 的版本索引会先于平台 tarball
+# 同步，取不到时 npm 只静默跳过 optional dep、构建照样成功，容器里 codex 却在启动
+# 时直接抛 "Missing optional dependency @openai/codex-linux-x64"（SIL-1066）。
+# 因此 @openai scope 固定走官方 registry（同一源内主包与平台包版本必然一致），
+# 其余包安装方式不变。
 RUN npm config set registry https://registry.npmmirror.com && \
     npm config set @tencent-ai:registry https://mirrors.tencent.com/npm/ && \
+    npm config set @openai:registry https://registry.npmjs.org/ && \
     npm install -g --engine-strict=false \
         @openai/codex \
         pnpm \
         reasonix \
         "@deepseek-ai/dsh@${DSH_VERSION}" \
     && npm cache clean --force
+
+# 把"codex 真能启动"变成构建期硬断言：平台包万一被跳过，先按架构从官方 registry
+# 显式补装（version 取自主包自己的 optionalDependencies，保证版本一致），补装后仍
+# 跑不起来就让构建失败，而不是产出一个运行期才发现 codex 用不了的镜像。
+RUN set -eux; \
+    if ! codex --version >/dev/null 2>&1; then \
+        case "$(dpkg --print-architecture)" in \
+            amd64) platform="codex-linux-x64" ;; \
+            arm64) platform="codex-linux-arm64" ;; \
+            *) echo "codex: unsupported architecture $(dpkg --print-architecture)" >&2; exit 1 ;; \
+        esac; \
+        root="$(npm root -g)"; \
+        spec="$(node -p "require('${root}/@openai/codex/package.json').optionalDependencies['@openai/${platform}']")"; \
+        test -n "$spec"; \
+        test "$spec" != "undefined"; \
+        npm install -g --engine-strict=false --registry https://registry.npmjs.org/ "@openai/${platform}@${spec}"; \
+    fi; \
+    codex --version
 
 # Multica DSH runtime bundle（@multica-ai/dsh-runtime）：Multica 与 DSH 之间的 JSONL 桥接，
 # 没有发布到 npm，只能从源码构建。这里固定 fork 的提交（含 DSH 0.2.2 的
