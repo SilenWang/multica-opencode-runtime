@@ -5,8 +5,12 @@ FROM ghcr.io/prefix-dev/pixi:0.76.1-noble-cuda-13.0.0
 # 与彩色 emoji 字体。必须在镜像里装：放到 entrypoint 或运行时手动 apt install，
 # 容器重建后会丢失。
 # fontconfig 必须显式写在这里：fc-cache / fc-list / fc-match 都由 fontconfig 包提供，
-# 而 fonts-noto-cjk 没有任何 Depends，基础镜像里是后面 Chrome 的 .deb 才把 fontconfig
-# 拉进来的——那时下面的 fc-cache 早已执行，构建会直接 "fc-cache: not found"。
+# 而 fonts-noto-cjk 没有任何 Depends，不能指望它被间接拉进来。
+#
+# Google Chrome 也并入这一层（.deb 会带上全部运行库依赖），不再单独 apt 一次：
+# 慢网络下每多一次全量 apt-get update 都要重抓一遍 Ubuntu 索引，构建会明显变慢。
+# 这里只跑一次全量 update；Chrome 仓库新加的索引用定向 update 单独刷新，代价只有
+# Google 源本身。注意 curl 由本次 install 提供，所以 Chrome 仓库只能配在它之后。
 RUN apt-get update && apt-get install -y \
     curl \
     git \
@@ -25,7 +29,19 @@ RUN apt-get update && apt-get install -y \
     && (grep -q '^zh_CN.UTF-8 UTF-8$' /etc/locale.gen || echo 'zh_CN.UTF-8 UTF-8' >> /etc/locale.gen) \
     && (grep -q '^en_US.UTF-8 UTF-8$' /etc/locale.gen || echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen) \
     && locale-gen \
-    && rm -rf /var/lib/apt/lists/*
+    && arch="$(dpkg --print-architecture)" \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL --connect-timeout 10 --max-time 120 https://dl.google.com/linux/linux_signing_key.pub \
+        | gpg --dearmor -o /etc/apt/keyrings/google-chrome.gpg \
+    && echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main" \
+        > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+        -o Dir::Etc::sourcelist=sources.list.d/google-chrome.list \
+        -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=0 \
+    && apt-get install -y google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/* \
+    && google-chrome-stable --version
 
 # fonts-noto-cjk 自带的 70-fonts-noto-cjk.conf 只映射 zh-cn / zh-tw / zh-hk，
 # 查询写 lang=zh 时仍会退回拉丁字体，因此补一条通用 zh 的映射并重建缓存；
@@ -225,6 +241,7 @@ ENV PATH="/home/ubuntu/.local/bin:/home/ubuntu/.pixi/bin:${PATH}"
 # 说明：上游 citrolabs/ego-lite 官方只发 macOS DMG；这里用社区 Linux host
 # iagogfe/ego-lite-linux（MIT，MVP v0.2.0），它基于 stock Chromium + CDP，
 # 不改内核、不 fork 浏览器，只要求 Node ≥22 与一个 Chrome/Chromium。
+# Google Chrome 已在文件开头的 apt 层装好（合并 apt 调用），这里直接构建 ego-lite。
 # 容器已有 seccomp/apparmor=unconfined + SYS_ADMIN + 可用 userns（bubblewrap
 # 所需），Chrome 命名空间沙箱因此可直接工作，无需 --no-sandbox。
 # 浏览器走 headed 模式（方案 A）：容器没有真实显示器，由 entrypoint 启动一个
@@ -233,18 +250,6 @@ ENV PATH="/home/ubuntu/.local/bin:/home/ubuntu/.pixi/bin:${PATH}"
 # 不需要给上游 ego-lite-linux 打任何补丁，上游代码按 tag 原样构建。
 # EGO_HEADLESS=1 仍可作为显式降级（不依赖 Xvfb），只是不再是默认路径。
 ARG EGO_LITE_REF=v0.2.0
-
-# Google Chrome（.deb 会带上全部运行库依赖）
-RUN arch="$(dpkg --print-architecture)" \
-    && sudo install -d -m 0755 /etc/apt/keyrings \
-    && curl -fsSL --connect-timeout 10 --max-time 120 https://dl.google.com/linux/linux_signing_key.pub \
-        | sudo gpg --dearmor -o /etc/apt/keyrings/google-chrome.gpg \
-    && echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main" \
-        | sudo tee /etc/apt/sources.list.d/google-chrome.list > /dev/null \
-    && sudo apt-get update \
-    && sudo apt-get install -y google-chrome-stable \
-    && sudo rm -rf /var/lib/apt/lists/* \
-    && google-chrome-stable --version
 
 # ego-lite-linux：构建 ego-browser CLI + host daemon，symlink 到 ~/.local/bin
 RUN sudo git clone --depth 1 --branch "${EGO_LITE_REF}" \
