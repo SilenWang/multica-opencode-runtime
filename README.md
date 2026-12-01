@@ -25,7 +25,7 @@
 | --- | --- | --- | --- |
 | pixi | 0.76.1 | 基础镜像 | 包/环境管理器；multica、opencode 通过 `pixi global` 安装 |
 | Node.js | v22.23.2 | 官方 tarball 解压到 `/usr/local` | 供 npm 全局工具、ponytail 的 hooks 使用 |
-| npm | 10.9.8 | 随 Node | registry 设为 `registry.npmmirror.com`，`@tencent-ai` 走腾讯镜像 |
+| npm | 10.9.8 | 随 Node | registry 设为 `registry.npmmirror.com`，`@tencent-ai` 走腾讯镜像，`@openai` 走官方 registry（平台二进制是 optional dependency，镜像源同步滞后时会被静默跳过，见 SIL-1066） |
 | pnpm | 12.4.1 | `npm -g` | |
 | multica | 0.13.0 | `pixi global`（channel `https://prefix.dev/sylens`，固定版本） | Runtime 本体：自动登录并启动 daemon；固定为本次验证版本（0.11.1 二进制同样含 `MULTICA_DSH_*` 等 DSH 符号） |
 | opencode | 1.18.30 | `pixi global`（同上 channel） | |
