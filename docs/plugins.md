@@ -6,7 +6,7 @@ Codex CLI 的基础配置见 [Agent 与 API 接入](agents-and-api.md#codex-cli)
 
 [ponytail](https://github.com/DietrichGebert/ponytail) 是一个“lazy senior dev”规则集（MIT）：写代码前逐级判断（YAGNI → 复用已有代码 → 标准库 → 平台原生能力 → 已装依赖 → 一行代码 → 最后才写最小实现）。
 
-- 只给 **Codex** 安装，其他 agent（opencode / Reasonix 等）不安装、不启用，也不写全局规则文件。
+- 只给 **Codex** 安装，其他 agent（opencode / dsh 等）不安装、不启用，也不写全局规则文件。
 - 安装方式：`setup_ponytail` 通过 `codex plugin marketplace add /opt/ponytail` + `codex plugin add ponytail@ponytail`（本地路径 marketplace，完全离线、版本固定）。
 - **默认级别 `off`**：`~/.config/ponytail/config.json` 的 `defaultMode` 为 `off`，不注入任何规则。
 

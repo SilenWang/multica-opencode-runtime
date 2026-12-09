@@ -19,7 +19,6 @@ RUN apt-get update && apt-get install -y \
     xz-utils \
     docker.io \
     docker-compose-v2 \
-    bubblewrap \
     xvfb \
     locales \
     tzdata \
@@ -61,15 +60,10 @@ RUN curl -fsSL --connect-timeout 10 --max-time 300 \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && \
     rm /tmp/node.tar.xz
     
-# Reasonix 保持不锁版本、跟随最新。1.38.8 起权限 preset 接管 bash 沙箱：ACP 新会话的
-# preset 是 workspace-write，reasonix 会用 bubblewrap 把每条 bash 关进沙箱。容器里
-# 因此必须能真正运行 bwrap（见 Dockerfile 的 bubblewrap 依赖与 docker-compose.yml 的
-# security_opt / cap_add），否则 preset 会 fail closed，任何 bash 调用都拿不到 shell。
-#
 # DSH（DeepSeek Harness）CLI 从 npm 安装并固定版本：Multica 只把 PATH 上的 dsh 注册成
 # runtime，而 DSH 的预发布版行为随版本变化，所以不跟随 latest。
 # 注意 engines：@deepseek-ai/dsh@0.2.2-rc.5 声明 node >=24.9.0，而镜像里的 Node 是
-# 22.23.2（Codex/Reasonix/ego-browser 都按 Node 22 验证过）。npm 只报 EBADENGINE 警告，
+# 22.23.2（Codex/ego-browser 都按 Node 22 验证过）。npm 只报 EBADENGINE 警告，
 # 实测该版本在 Node 22.23.2 下能完整 boot profile、发现模型并跑完一轮会话（SIL-1047），
 # 因此保留 Node 22；升级 DSH 版本时要同步验证/升级 Node，否则运行时可能用到 24 的 API。
 ARG DSH_VERSION=0.2.2-rc.5
@@ -86,7 +80,6 @@ RUN npm config set registry https://registry.npmmirror.com && \
     npm install -g --engine-strict=false \
         @openai/codex \
         pnpm \
-        reasonix \
         "@deepseek-ai/dsh@${DSH_VERSION}" \
     && npm cache clean --force
 
@@ -206,7 +199,7 @@ WORKDIR /home/ubuntu
 # dshMulticaProfilePresent / dshProfileBundleSpecs 等 DSH 符号（本次核对），不能据此断言
 # 旧版本不支持 dsh。固定版本只是让镜像与已验证的组合保持一致；升级时重跑 DSH 验收。
 RUN pixi global install -c https://prefix.dev/sylens opencode 'multica=0.13.0' \
-    && mkdir -p /home/ubuntu/.local/share/opencode \
+    && mkdir -p /home/ubuntu/.local/share/opencode /home/ubuntu/.cache/pixi \
     && dsh plugin --profile multica add /opt/dsh-bundles/current.tgz \
     && dsh --profile multica --probe | grep -q '"protocol_version":1'
 
@@ -229,6 +222,12 @@ COPY scripts/cliproxy-models.mjs /cliproxy-models.mjs
 COPY scripts/dsh-models.mjs /dsh-models.mjs
 COPY scripts/codex-trust-plugin-hooks.mjs /codex-trust-plugin-hooks.mjs
 COPY scripts/opencode-mcp.mjs /opencode-mcp.mjs
+COPY scripts/dsh-mcp.mjs /dsh-mcp.mjs
+
+# pixi 的包缓存默认写在 ~/.cache/pixi（容器可写层），长期运行 `pixi global add`
+# 等操作会把缓存越堆越大。compose 把该目录挂到宿主机 ./data/pixi_cache；
+# PIXI_CACHE_DIR 显式指向挂载点，避免 XDG_CACHE_HOME 变化时缓存又落回镜像层。
+ENV PIXI_CACHE_DIR=/home/ubuntu/.cache/pixi
 
 # 只保留 PATH；ponytail 默认级别由 entrypoint 写入 ~/.config/ponytail/config.json
 # （defaultMode=off）。不设全局 PONYTAIL_DEFAULT_MODE，避免覆盖用户在命令行/会话内
@@ -242,8 +241,8 @@ ENV PATH="/home/ubuntu/.local/bin:/home/ubuntu/.pixi/bin:${PATH}"
 # iagogfe/ego-lite-linux（MIT，MVP v0.2.0），它基于 stock Chromium + CDP，
 # 不改内核、不 fork 浏览器，只要求 Node ≥22 与一个 Chrome/Chromium。
 # Google Chrome 已在文件开头的 apt 层装好（合并 apt 调用），这里直接构建 ego-lite。
-# 容器已有 seccomp/apparmor=unconfined + SYS_ADMIN + 可用 userns（bubblewrap
-# 所需），Chrome 命名空间沙箱因此可直接工作，无需 --no-sandbox。
+# 容器已有 seccomp/apparmor=unconfined + SYS_ADMIN + 可用 userns（compose 中为
+# Chrome 的命名空间沙箱保留），Chrome 因此可直接工作，无需 --no-sandbox。
 # 浏览器走 headed 模式（方案 A）：容器没有真实显示器，由 entrypoint 启动一个
 # Xvfb 提供 DISPLAY，ego-linux-host 按默认（headed）路径拉起 Chrome。headed Chrome
 # 本身就是真实浏览器：UA 不含 HeadlessChrome、语言/渲染/扩展环境都是真的，因此

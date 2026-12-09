@@ -39,4 +39,4 @@ docker-compose up -d
 pixi run test
 ```
 
-`pixi.toml` 中的 `test` task 定义为 `node --test scripts/test-*.mjs`。镜像内部的运行时依赖仍由 `Dockerfile` 管理，不在 `pixi.toml` 中声明；容器内的 `codex`、`reasonix`、`dsh`、`multica` 等命令是镜像预装的 CLI，直接运行即可。
+`pixi.toml` 中的 `test` task 定义为 `node --test scripts/test-*.mjs`。镜像内部的运行时依赖仍由 `Dockerfile` 管理，不在 `pixi.toml` 中声明；容器内的 `codex`、`dsh`、`multica` 等命令是镜像预装的 CLI，直接运行即可。

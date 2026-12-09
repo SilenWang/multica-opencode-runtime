@@ -2,11 +2,13 @@
 
 ## 数据持久化
 
-compose 配置中设置了三项映射：
+compose 配置中设置了四项映射：
 
 - 保留 agent 的 workspace 文件以及 multica 运行时设备信息：
   - 工作空间数据：`./data/multica_workspaces` → 容器 `/home/ubuntu/multica_workspaces`
   - 运行时认证信息：`./data/multica_daemon` → 容器 `/home/ubuntu/.multica`
+- pixi 包缓存，避免长期使用时全部堆在容器可写层：
+  - 缓存目录：`./data/pixi_cache` → 容器 `/home/ubuntu/.cache/pixi`（镜像内设置 `PIXI_CACHE_DIR`）
 - opencode 认证文件，避免每次手动配置：
   - 认证信息：`~/.local/share/opencode/auth.json` → 容器内对应位置
 
@@ -36,6 +38,21 @@ stat -c %g /var/run/docker.sock
 ```bash
 docker compose down -v && docker compose up -d
 ```
+
+> 绑定挂载（`./data/*`）不随 `down -v` 删除，workspace、运行时认证与 pixi 缓存都会保留。
+
+## 清理 pixi 缓存
+
+pixi 的下载/包缓存已经挂载到宿主机，容器重建不会丢，也不会继续占用容器可写层。缓存只是加速下次安装，可以随时清空：
+
+```bash
+du -sh ./data/pixi_cache          # 查看当前占用
+docker compose down               # 先停容器，避免和正在跑的 pixi 操作竞争
+rm -rf ./data/pixi_cache/*        # 清空缓存内容（保留目录本身）
+docker compose up -d
+```
+
+不要在容器运行中删除缓存文件；如果只是担心磁盘占用，定期执行上面的清理即可。目录本身不要删除，否则 Docker 重新创建绑定时可能归 root 所有。
 
 ## 同时多运行时
 
