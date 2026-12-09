@@ -2,7 +2,7 @@
 
 组件版本清单见 [内置组件](builtin-components.md)。
 
-容器预装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) CLI 和 Multica 的 DSH runtime 桥接。启动时 `setup_dsh` 会配置好独立的 `multica` profile；multica daemon 发现 PATH 上的 `dsh` 后，注册一个 provider 为 `dsh` 的 runtime，之后即可在 Multica 里把 agent 切到它或直接派任务。
+容器预装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) CLI 和 Multica 的 DSH runtime 桥接。启动时 `setup_dsh` 会配置好独立的 `multica` profile，并把 biomcp 注册成该 profile 的 stdio MCP server；multica daemon 发现 PATH 上的 `dsh` 后，注册一个 provider 为 `dsh` 的 runtime，之后即可在 Multica 里把 agent 切到它或直接派任务。
 
 ## 版本与来源
 
@@ -50,8 +50,43 @@ multica daemon status --output json      # agents 里包含 dsh
 multica runtime list --output json       # 出现 provider 为 dsh 的 runtime
 ```
 
+## MCP（BioMCP）
+
+镜像预装了 biomcp，但 DSH 的 `multica` profile 此前没有注册任何 MCP server：opencode 侧由 `scripts/opencode-mcp.mjs` 写 `~/.config/opencode/opencode.json`，Codex 侧由 `codex mcp add` 写 `~/.codex/config.toml`，DSH 侧没有对应逻辑，所以 dsh 会话里看不到 biomcp 工具。
+
+现在 `setup_dsh` 在模型清单生成之后调用 `scripts/dsh-mcp.mjs`，把一条 `@deepseek-ai/dsh-mcp-client` 插件合并进 `~/.dsh/profiles/multica/cordis.patch.yml`：
+
+```yaml
+- insert:
+    - id: mcp-biomcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: "biomcp"
+        transport: stdio
+        command: "/home/ubuntu/.local/bin/biomcp"
+        args: [serve]
+        env: {}
+        cwd: "/home/ubuntu"
+        failOnStartupError: false
+```
+
+要点：
+
+- 脚本幂等，已有 `id: mcp-biomcp` 时不做改动；`dsh-models.mjs` 整份重写模型清单后会自动补回。
+- `failOnStartupError: false`：biomcp 异常时只让 MCP 工具缺席，不把整个 DSH runtime 打成不可用。
+- 工具名格式为 `mcp__biomcp__<tool>`（例如 `mcp__biomcp__get`、`mcp__biomcp__search`）。
+
+验收（容器内）：
+
+```bash
+dsh --profile multica --dump-config | grep -A 11 mcp-biomcp   # 配置树里能看到 MCP 条目
+dsh --profile multica --probe                                 # 仍返回 protocol_version: 1
+```
+
+实际调用可在 Multica 里把任务派给 dsh runtime，模型侧工具名为 `mcp__biomcp__<tool>`（如 `mcp__biomcp__get`、`mcp__biomcp__search`）。本次用 dsh 0.2.2-rc.5 + biomcp 0.8.25，在同样的 `cordis.patch.yml` 上以 headless profile 实测：模型成功调用 `mcp__biomcp__get`，返回 TP53（tumor protein p53，Entrez 7157）。
+
 ## 注意
 
-- `@deepseek-ai/dsh@0.2.2-rc.5` 的 `engines` 声明 Node `>=24.9.0`，镜像里的 Node 是 22.23.2（Codex/Reasonix/ego-browser 都按 Node 22 验证）。该版本在 Node 22.23.2 下已实测能 boot profile、列模型并跑完整会话（SIL-1047）；升级 DSH 时要同步验证，必要时升级 Node。
+- `@deepseek-ai/dsh@0.2.2-rc.5` 的 `engines` 声明 Node `>=24.9.0`，镜像里的 Node 是 22.23.2（Codex/ego-browser 都按 Node 22 验证）。该版本在 Node 22.23.2 下已实测能 boot profile、列模型并跑完整会话（SIL-1047）；升级 DSH 时要同步验证，必要时升级 Node。
 - `~/.dsh` 不在 compose 挂载里：容器重建后 profile 与模型清单由镜像 + entrypoint 重新生成。想保留 profile 的手工改动，可自行挂载 `./data/dsh_home:/home/ubuntu/.dsh`（entrypoint 的 bundle 自愈逻辑会在挂载为空时重装）。
 - 三者版本互相约束：桥接只支持 DSH `>=0.2.1-rc.2 <0.3.0`；升级 dsh CLI、桥接或 multica 任一版本都要重跑上面的验收命令。

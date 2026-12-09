@@ -26,7 +26,7 @@ export const DEFAULT_MODELS = [
 
 /**
  * 声明支持图片输入的模型。new-api 的 /v1/models 不返回 modalities，不显式声明就会
- * 被判成纯文本（与 Reasonix 的 vision_models、Codex models.json 保持一致）。
+ * 被判成纯文本（与 Codex models.json 保持一致）。
  */
 export const VISION_MODELS = ['deepseek-v4.1-flash', 'kimi-k3'];
 

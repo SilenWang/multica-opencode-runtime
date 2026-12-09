@@ -45,79 +45,7 @@ setup_xvfb() {
     return 0
 }
 
-# 1. 配置 Reasonix（DEEPSEEK_API_KEY + NEW_API_KEY 写入 ~/.reasonix/.env + config.toml）
-setup_reasonix() {
-    if [ -z "${DEEPSEEK_TOKEN:-}" ] && [ -z "${NEW_API_TOKEN:-}" ]; then
-        echo "WARNING: Neither DEEPSEEK_TOKEN nor NEW_API_TOKEN set. Reasonix setup skipped."
-        return
-    fi
-
-    echo "Configuring Reasonix (DeepSeek official + New-API)..."
-    mkdir -p /home/ubuntu/.reasonix
-
-    # 默认模型：有 NEW_API_TOKEN 时用 New-API 网关下的 deepseek，否则回退 DeepSeek
-    # 官方。这样默认链路不依赖 DEEPSEEK_TOKEN 是否有效（它对官方直连是硬依赖）。
-    local reasonix_default_model="${REASONIX_DEFAULT_MODEL:-}"
-    if [ -z "${reasonix_default_model}" ]; then
-        if [ -n "${NEW_API_TOKEN:-}" ]; then
-            reasonix_default_model="newapi/deepseek-v4-flash"
-        else
-            reasonix_default_model="deepseek/deepseek-v4-flash"
-        fi
-    fi
-
-    # 全局密钥文件 <Reasonix home>/.env，provider 通过 api_key_env 引用
-    cat > /home/ubuntu/.reasonix/.env << REASONIX_ENV
-DEEPSEEK_API_KEY=${DEEPSEEK_TOKEN}
-NEW_API_KEY=${NEW_API_TOKEN}
-REASONIX_ENV
-
-    # 用户级 config.toml（~/.reasonix/config.toml），接入 DeepSeek 官方 + New-API
-    cat > /home/ubuntu/.reasonix/config.toml << REASONIX_CONFIG
-config_version = 1
-default_model = "${reasonix_default_model}"
-language = "zh"
-
-# 不再覆盖 [sandbox]：容器已是隔离边界，容器内 reasonix 无需再套沙箱。reasonix
-# 1.38.8 起权限 preset 接管 bash 沙箱，ACP 会话默认 workspace-write 且没有用户级
-# 默认设置；由 /opt/reasonix-acp-full-access.mjs（daemon 经 MULTICA_REASONIX_PATH
-# 选用）在会话建立时补发 tool_approval=danger-full-access，详见 Dockerfile。
-
-[[providers]]
-name        = "deepseek"
-kind        = "openai"
-base_url    = "https://api.deepseek.com"
-models      = ["deepseek-v4-flash"]
-default     = "deepseek-v4-flash"
-api_key_env = "DEEPSEEK_API_KEY"
-
-[[providers]]
-name        = "newapi"
-kind        = "openai"
-base_url    = "${NEW_API_BASE_URL:-http://192.168.8.228:3000}/v1"
-models      = ["deepseek-v4-flash", "deepseek-v4.1-flash", "qwen3.8-flash", "kimi-k3"]
-api_key_env = "NEW_API_KEY"
-# Reasonix 2.x 的 provider 级图片能力声明；旧版 reasonix 不认这个字段，
-# 继续用下面的 model_overrides（两处都写，兼容两代）。
-vision_models = ["deepseek-v4.1-flash", "kimi-k3"]
-
-# 显式声明支持图片输入。new-api 的 /v1/models 不返回 input_modalities，
-# Reasonix 只能把模型判为 unknown，图片会走 vision_model/OCR 兜底而不是原生
-# 多模态；model_overrides 是 Reasonix 的 per-model 能力覆盖，优先级高于自动
-# 探测与缓存（见 Reasonix docs/MODEL_CAPABILITIES.md）。
-# 模型 ID 里含 "."，TOML 点号路径必须加引号，否则会被拆成 deepseek-v4 与 1-flash。
-[providers.model_overrides."deepseek-v4.1-flash"]
-vision = true
-
-[providers.model_overrides."kimi-k3"]
-vision = true
-REASONIX_CONFIG
-
-    chmod 600 /home/ubuntu/.reasonix/.env /home/ubuntu/.reasonix/config.toml 2>/dev/null || true
-    echo "Reasonix integration ready (providers: deepseek + newapi, default_model: ${reasonix_default_model})."
-}
-
-# 1.1 配置 DSH（DeepSeek Harness）
+# 1. 配置 DSH（DeepSeek Harness）
 #
 # Multica 的 daemon 只把 PATH 上能解析到的 agent CLI 注册成 runtime（SIL-1042 的结论；
 # 桌面版就是因为 dsh 不在 PATH 而完全没被探测到）。镜像里已把 dsh 装到 /usr/local/bin，
@@ -125,6 +53,7 @@ REASONIX_CONFIG
 #   - `multica` profile 里的 @multica-ai/dsh-runtime 桥接（镜像构建时已装，丢了就自愈）；
 #   - 网关凭据写入 ~/.dsh/.env（DSH 凭据查找链的一层，权限 600，不进配置文件）；
 #   - `llm-pi-ai` 的 new-api 路由与模型清单，启动时从 /v1/models 动态生成；
+#   - biomcp 的 stdio MCP 注册（与 opencode/Codex 侧一致，工具名 mcp__biomcp__*）；
 #   - 默认模型通过 MULTICA_DSH_MODEL 交给 daemon（Multica 侧设置）。
 #
 # DSH 的 `multica` 是独立 profile，不继承桌面版的配置；模型必须显式列在 profile 的
@@ -204,6 +133,22 @@ setup_dsh() {
         fi
     fi
 
+    # 3.5) BioMCP：DSH 的 MCP server 不是 CLI 子命令，而是 profile 用户层的一行
+    #      `@deepseek-ai/dsh-mcp-client` 插件。模型清单可能刚整份重写过 patch，所以
+    #      必须在它之后合并；dsh-mcp.mjs 幂等，已注册时不会重复写。
+    #      biomcp 缺失时跳过，避免把整个 DSH runtime 变成不可用。
+    local biomcp_bin
+    biomcp_bin="$(command -v biomcp 2> /dev/null || true)"
+    if [ -n "$biomcp_bin" ] && [ -f /dsh-mcp.mjs ]; then
+        if node /dsh-mcp.mjs "$patch" --command "$biomcp_bin" --cwd /home/ubuntu; then
+            echo "DSH: biomcp MCP 已注册进 $profile profile（$biomcp_bin serve）。"
+        else
+            echo "WARNING: DSH biomcp MCP 注册失败。"
+        fi
+    else
+        echo "WARNING: biomcp 或 /dsh-mcp.mjs 缺失，跳过 DSH MCP 注册。"
+    fi
+
     # 4) Multica 侧默认模型：DSH_MODEL 显式优先，否则用 new-api 清单里的第一个模型。
     #    daemon 读取 MULTICA_DSH_MODEL 作为该 runtime 的默认模型（路由限定 id）。
     if [ -n "${DSH_DEFAULT_MODEL:-}" ]; then
@@ -222,7 +167,6 @@ setup_dsh() {
     fi
 }
 
-setup_reasonix
 setup_dsh
 
 # 3. 写入 opencode auth.json（所有可用的 provider key）
@@ -581,14 +525,15 @@ setup_ponytail() {
 
 setup_ponytail
 
-# 9. BioMCP：把镜像里预装的 biomcp 注册成三个 agent 共用的 stdio MCP server
+# 9. BioMCP：把镜像里预装的 biomcp 注册成 Codex / opencode / DSH 共用的 stdio MCP server
 #
 # biomcp 由 Dockerfile 用官方 install.sh 装到 ~/.local/bin（已在 PATH），
 # 这里只做"注册"，不复制二进制；注册信息写进各 CLI 自己的全局配置，所以
-# reasonix / codex / opencode 谁被 Multica 选中都能用。
+# codex / opencode 谁被 Multica 选中都能用。DSH 侧不是 CLI 配置，由 setup_dsh 把
+# `@deepseek-ai/dsh-mcp-client` 插件合并进 profile 的 cordis.patch.yml。
 #
-# 必须放在 setup_reasonix / setup_codex_official 之后：那两个函数会整份重写
-# config.toml，先注册会被覆盖。失败只告警，不影响容器启动。
+# 必须放在 setup_codex_official 之后：该函数会整份重写 config.toml，先注册会被覆盖。
+# 失败只告警，不影响容器启动。
 setup_biomcp_mcp() {
     if ! command -v biomcp >/dev/null 2>&1; then
         echo "WARNING: biomcp not found (pixi global install failed?); MCP registration skipped."
@@ -604,17 +549,6 @@ setup_biomcp_mcp() {
             echo "Codex: biomcp MCP registered (stdio: biomcp serve)."
         else
             echo "WARNING: Codex biomcp MCP registration failed."
-        fi
-    fi
-
-    # Reasonix：写入 ~/.reasonix/config.toml（全局层）
-    if command -v reasonix >/dev/null 2>&1; then
-        mkdir -p /home/ubuntu/.reasonix
-        reasonix mcp remove biomcp >/dev/null 2>&1 || true
-        if reasonix mcp add biomcp -- biomcp serve >/dev/null 2>&1; then
-            echo "Reasonix: biomcp MCP registered (stdio: biomcp serve)."
-        else
-            echo "WARNING: Reasonix biomcp MCP registration failed."
         fi
     fi
 
@@ -671,7 +605,7 @@ setup_github() {
     # 2) git 不读 GH_TOKEN，只认 credential helper。以前跳过 gh auth login 时
     #    从没执行过 gh auth setup-git，~/.gitconfig 里没有 helper，也没有
     #    hosts.yml，`git push` 直接报 "could not read Username for github.com"，
-    #    agent 无法推分支/建 PR（Codex、Reasonix、opencode 都一样）。
+    #    agent 无法推分支/建 PR（Codex、opencode 都一样）。
     #
     # 所以：只要给了 token，就无条件写入 hosts.yml 并配置 git credential helper；
     # 没给 token 且已登录（例如容器内手动 gh auth login 后重启）才跳过。

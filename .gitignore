@@ -4,5 +4,8 @@ data/multica_workspaces/*
 data/multica_daemon/*
 !data/multica_daemon/.gitkeep
 
+data/pixi_cache/*
+!data/pixi_cache/.gitkeep
+
 .env
 .pixi/

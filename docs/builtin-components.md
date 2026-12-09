@@ -14,7 +14,6 @@
 | opencode | 1.18.30 | `pixi global`（同上 channel） | |
 | Codex CLI | 0.154.0 | `npm -g @openai/codex` | |
 | CLIProxyAPI | 7.2.146 | GitHub Release 固定版本 + SHA256 校验 → `/usr/local/bin/cliproxyapi` | Codex responses → chat/completions 协议桥接 |
-| Reasonix | 最新 | `npm -g reasonix` | 容器内 bash 沙箱依赖 `bubblewrap`（见 [Reasonix](agents-and-api.md#reasonix) 章节） |
 | DSH (DeepSeek Harness) | 0.2.2-rc.5 | `npm -g @deepseek-ai/dsh`（固定版本） | dsh CLI；daemon 把它注册成 provider 为 `dsh` 的 runtime（见 [DSH](deepseek-harness.md#deepseek-harnessdsh) 章节） |
 | Multica DSH runtime | 0.2.0-private.2 | 从 fork 提交构建 → `~/.dsh/profiles/multica` | @multica-ai/dsh-runtime JSONL 桥接（含 DSH 0.2.2 兼容修复，SIL-1042） |
 | gt (Gitea CLI) | 2.0.0 | dl.gitea.com 固定版本 + SHA256 校验，装到 `/usr/local/bin/gt` | Gitea 官方新一代命令行工具（取代 tea）；未预置登录，用 `gt auth login` 认证 |

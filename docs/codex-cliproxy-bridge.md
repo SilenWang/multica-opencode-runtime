@@ -83,5 +83,5 @@ tail -f ~/.cli-proxy-api/logs/models.log        # 模型发现结果（discovere
 
 > 历史：`73d9f3b` 曾移除桥接改直连，之后出现 `unsupported_input_item`；按最终方向
 > 本仓库恢复桥接，并回退了 item 级代理链（`27f8c2b` / `34e977d` / `de3102a`，A 组）。
-> B 组（`gt`、`GH_TOKEN`、Reasonix/opencode 模型）与其它无关改动未处理。
+> B 组（`gt`、`GH_TOKEN`、opencode 模型）与其它无关改动未处理。
 > Codex CLI 在 Dockerfile 里仍未固定版本（构建时取 npm 最新），行为可能随版本变化。
