@@ -30,6 +30,21 @@ export const DEFAULT_MODELS = [
  */
 export const VISION_MODELS = ['deepseek-v4.1-flash', 'kimi-k3'];
 
+/**
+ * 显式声明上下文窗口（tokens）。new-api 的 /v1/models 不返回上下文长度，
+ * DSH 对未声明的模型按 1,000,000 兜底；真实窗口更小的模型（如 qwen4-35b-a3b
+ * 只有 128K = 131072）不会按窗口触发自动压缩，请求超过 128K 后会被网关以
+ * 400 CONTEXT_WINDOW_EXCEEDED 拒绝。
+ */
+export const MODEL_CONTEXT_WINDOWS = {
+  'qwen4-35b-a3b': 131072,
+};
+
+/** 已知模型的上下文窗口；未声明的模型返回 undefined，交回 DSH 默认。 */
+export function contextWindowFor(id) {
+  return MODEL_CONTEXT_WINDOWS[id];
+}
+
 export const DEFAULT_PROVIDER = 'new-api';
 export const DEFAULT_DISPLAY_NAME = 'New-API';
 export const DEFAULT_API_KEY_ENV = 'NEW_API_API_KEY';
@@ -125,6 +140,10 @@ export function buildPatchYaml({
 
   for (const id of models) {
     lines.push(`          - id: ${yamlString(id)}`);
+    const contextWindow = contextWindowFor(id);
+    if (contextWindow !== undefined) {
+      lines.push(`            contextWindow: ${contextWindow}`);
+    }
     if (isVisionModel(id)) {
       lines.push('            input: [text, image]');
     }

@@ -19,7 +19,9 @@ import { promisify } from 'node:util';
 
 import {
   DEFAULT_MODELS,
+  MODEL_CONTEXT_WINDOWS,
   buildPatchYaml,
+  contextWindowFor,
   defaultRouteModel,
   discoverModelIds,
   isVisionModel,
@@ -81,10 +83,16 @@ test('图片能力只声明给 new-api 的 vision 模型', () => {
   assert.equal(isVisionModel('qwen3.8-flash-next'), false);
 });
 
+test('上下文窗口：qwen4-35b-a3b 显式声明 131072，其余模型交回 DSH 默认', () => {
+  assert.equal(contextWindowFor('qwen4-35b-a3b'), 131072);
+  assert.equal(MODEL_CONTEXT_WINDOWS['qwen4-35b-a3b'], 131072);
+  assert.equal(contextWindowFor('deepseek-v4-flash'), undefined);
+});
+
 test('buildPatchYaml 生成 llm-pi-ai 路由、图片声明与默认模型', () => {
   const yaml = buildPatchYaml({
     baseUrl: 'http://gw:3000',
-    models: ['deepseek-v4-flash', 'deepseek-v4.1-flash', 'kimi-k3'],
+    models: ['deepseek-v4-flash', 'deepseek-v4.1-flash', 'kimi-k3', 'qwen4-35b-a3b'],
   });
   assert.match(yaml, /^- id: llm-pi-ai$/m);
   assert.match(yaml, /^ {6}"new-api":$/m);
@@ -96,6 +104,8 @@ test('buildPatchYaml 生成 llm-pi-ai 路由、图片声明与默认模型', () 
   assert.match(yaml, /- id: "deepseek-v4-flash"\n/);
   assert.match(yaml, /- id: "deepseek-v4.1-flash"\n {12}input: \[text, image\]/);
   assert.match(yaml, /- id: "kimi-k3"\n {12}input: \[text, image\]/);
+  assert.match(yaml, /- id: "qwen4-35b-a3b"\n {12}contextWindow: 131072/);
+  assert.doesNotMatch(yaml, /- id: "deepseek-v4-flash"\n {12}contextWindow/);
   assert.equal(defaultRouteModel(['deepseek-v4-flash', 'kimi-k3']), 'new-api/deepseek-v4-flash');
 });
 

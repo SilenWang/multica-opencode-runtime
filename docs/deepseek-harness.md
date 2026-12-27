@@ -22,7 +22,7 @@ grep -a -c dshMulticaProfilePresent "$(command -v multica)"          # 1
 
 ## 模型
 
-`multica` 是独立的 DSH profile，**不继承桌面版 profile 的配置**。容器启动时按 `$NEW_API_BASE_URL/v1/models` 动态生成 `~/.dsh/profiles/multica/cordis.patch.yml`（`llm-pi-ai` 的 `new-api` 路由），端点失败时回退 `deepseek-v4-flash` / `deepseek-v4.1-flash` / `qwen3.8-flash-next` / `kimi-k3`。`deepseek-v4.1-flash` 与 `kimi-k3` 显式声明 `input: [text, image]`（网关的 `/v1/models` 不带能力字段）。DeepSeek 官方的模型由 base 自带的 `llm-deepseek` 路由提供，使用 `DEEPSEEK_TOKEN`。
+`multica` 是独立的 DSH profile，**不继承桌面版 profile 的配置**。容器启动时按 `$NEW_API_BASE_URL/v1/models` 动态生成 `~/.dsh/profiles/multica/cordis.patch.yml`（`llm-pi-ai` 的 `new-api` 路由），端点失败时回退 `deepseek-v4-flash` / `deepseek-v4.1-flash` / `qwen3.8-flash-next` / `kimi-k3`。`deepseek-v4.1-flash` 与 `kimi-k3` 显式声明 `input: [text, image]`（网关的 `/v1/models` 不带能力字段）。网关也不返回上下文长度，DSH 对未声明的模型按 1,000,000 兜底，所以真实窗口更小的模型要在 `dsh-models.mjs` 里显式写 `contextWindow`：`qwen4-35b-a3b` 为 `131072`（128K）；不写的话自动压缩不会按窗口触发，超过 128K 后请求会被网关以 `CONTEXT_WINDOW_EXCEEDED` 拒绝。DeepSeek 官方的模型由 base 自带的 `llm-deepseek` 路由提供，使用 `DEEPSEEK_TOKEN`。
 
 本次实测（默认路径，不设 `DSH_MODELS`，网关 `/v1/models` 返回 7 个）：`--list-models` 共 **9 个** —— 2 个 `deepseek-official/*` + 7 个 `new-api/*`（`deepseek-v4-flash`、`deepseek-v4.1-flash`、`inkling-2-mini`、`inkling-2-mini-sq-10`、`kimi-k3`、`qwen3.8-flash-next`、`qwen3.8-flash-next-iq2_xs`）。若用 `DSH_MODELS` 钉住上面回退的 4 个模型，则 `--list-models` 为 6 个（2 + 4）。
 
