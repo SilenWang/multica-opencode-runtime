@@ -32,6 +32,50 @@ grep -a -c dshMulticaProfilePresent "$(command -v multica)"          # 1
 | `DSH_DEFAULT_MODEL` | new-api 清单的第一个 | Multica runtime 的默认模型（路由限定 id，如 `new-api/kimi-k3`），写入 `MULTICA_DSH_MODEL` 交给 daemon |
 | `DSH_PROFILE` | `multica` | DSH profile 名 |
 | `DSH_HOME` | `/home/ubuntu/.dsh` | DSH home（profile、凭据、会话） |
+| `DSH_MODEL_CONTEXTS` | 空 | 逐模型上下文长度，`model=contextWindow[:maxTokens]`，逗号分隔，支持 `128k`/`1m` 后缀 |
+| `DSH_DEFAULT_CONTEXT_WINDOW` | 空（= llm-pi-ai 的 1,000,000） | 路由级 `defaultContextWindow`，只兜底没单独配的模型 |
+| `DSH_DEFAULT_MAX_TOKENS` | 空（= llm-pi-ai 的 128,000） | 路由级 `defaultMaxTokens`，只描述输出能力 |
+
+### 上下文长度
+
+`llm-pi-ai` 的模型条目只认 `contextWindow`（请求+响应合计上限）和 `maxTokens`（最大输出）两个字段，路由级兜底是 `defaultContextWindow` / `defaultMaxTokens` —— 字段名取自 `@deepseek-ai/dsh@0.2.2-rc.5` 包内 `docs/config-catalog.md` 的 `PiAiModelProfile` / `PiAiProviderProfile`。优先级：模型条目 > 已安装模型目录 > 路由默认值。`new-api` 路由不在 pi-ai 内置目录里，所以不写就落到路由默认值 **1,000,000 上下文 / 128,000 输出**（0.2.1-rc.2 起从 262,144 / 32,768 上调）。网关实际只有 128K 时，DSH 仍按 1M 估算，自动压缩被推迟到远超真实上限，长会话最终以超上下文失败。
+
+配置方式（容器启动时写进 `cordis.patch.yml`）：
+
+| 变量 | 写入位置 | 说明 |
+| --- | --- | --- |
+| `DSH_MODEL_CONTEXTS` | 每个模型条目的 `contextWindow` / `maxTokens` | `model=contextWindow[:maxTokens]`，逗号分隔，支持 `128k`/`1m` 后缀；`maxTokens` 一旦显式配置，同时成为该模型单次请求的默认输出上限（只想要能力上限、不想改请求默认值就别写，改用路由级 `DSH_DEFAULT_MAX_TOKENS`） |
+| `DSH_DEFAULT_CONTEXT_WINDOW` | 路由 `defaultContextWindow` | 只对没有单独配置的模型生效 |
+| `DSH_DEFAULT_MAX_TOKENS` | 路由 `defaultMaxTokens` | 只描述输出能力，不会变成单次请求上限 |
+
+示例：`DSH_MODEL_CONTEXTS="deepseek-v4-flash=128k,kimi-k3=256k:32k"`、`DSH_DEFAULT_CONTEXT_WINDOW=96k` 生成：
+
+```yaml
+        baseURL: "http://gw:3000/v1"
+        defaultContextWindow: 96000
+        compat:
+          thinkingFormat: deepseek
+        models:
+          - id: "deepseek-v4-flash"
+            contextWindow: 128000
+          - id: "deepseek-v4.1-flash"
+            input: [text, image]
+          - id: "kimi-k3"
+            contextWindow: 256000
+            maxTokens: 32000
+            input: [text, image]
+```
+
+网关 `/v1/models` 条目若自带容量字段（`context_window` / `context_length` / `max_model_len` / `max_input_tokens`，输出侧 `max_output_tokens` 等）也会被读进清单并同步写入，但 `DSH_MODEL_CONTEXTS` 优先；两边都没有的模型不写字段。`DSH_MODEL_CONTEXTS` 里写了不在清单中的模型会打 warning 并忽略；非法条目只跳过自己，不影响其余模型。
+
+**new-api 侧有没有可配上下文长度的地方**（2026-12-27 查 `main` 分支源码）：没有。`controller/model.go` 的 `ListModels` 每个条目只组装 `id` / `object` / `created` / `owned_by` 和支持的 endpoint 类型，没有容量字段；`model/model_meta.go` 的 `Model` 表也没有 `context_length` / `context_window` 列，所以 `/v1/models` 与后台都拿不到上下文长度。上游同名需求 [issue #5847](https://github.com/QuantumNous/new-api/issues/5847) 仍开放；[PR #6611](https://github.com/QuantumNous/new-api/pull/6611)（模型元数据可配 `context_window` / `max_output_tokens` 并在 `/v1/models` 暴露）和 [PR #5150](https://github.com/QuantumNous/new-api/pull/5150)（`/api/pricing` 模型详情元数据 `context_length`）都还没合入 `main`。因此上下文长度必须在 DSH 侧（本仓库）配；等 new-api 合入 #6611 后，`dsh-models.mjs` 已能自动读取并写入清单，不需要改代码（显式变量仍覆盖网关值）。渠道高级设置里的「参数覆盖」（例如给 Ollama 写 `num_ctx`）只改写发往上游的请求参数，既不告诉客户端容量，也不影响 DSH 的压缩时机，不能替代这里的配置。
+
+验收（容器内）：
+
+```bash
+dsh --profile multica --dump-config | grep -A 4 'new-api'     # 模型条目里出现 contextWindow / maxTokens
+dsh --profile multica --probe                                 # 仍返回 protocol_version: 1
+```
 
 ## Multica 侧设置
 

@@ -113,6 +113,9 @@ setup_dsh() {
 
     # 3) new-api 路由的模型清单。模型不写死：优先 DSH_MODELS，其次网关 /v1/models，
     #    端点不可用时回退脚本内置列表（与 README 的 New-API 模型一致）。
+    #    上下文长度（SIL-1405）：DSH_MODEL_CONTEXTS 逐模型写 contextWindow/maxTokens，
+    #    DSH_DEFAULT_CONTEXT_WINDOW / DSH_DEFAULT_MAX_TOKENS 写路由级兜底。都不设时
+    #    llm-pi-ai 对未描述容量的模型按 1M 上下文估算，长会话会晚触发自动压缩。
     if [ -n "${NEW_API_TOKEN:-}" ]; then
         local patch_tmp="$patch.tmp"
         local -a model_args=(
@@ -123,6 +126,15 @@ setup_dsh() {
         )
         if [ -n "${DSH_MODELS:-}" ]; then
             model_args+=(--models "$DSH_MODELS")
+        fi
+        if [ -n "${DSH_MODEL_CONTEXTS:-}" ]; then
+            model_args+=(--model-contexts "$DSH_MODEL_CONTEXTS")
+        fi
+        if [ -n "${DSH_DEFAULT_CONTEXT_WINDOW:-}" ]; then
+            model_args+=(--default-context-window "$DSH_DEFAULT_CONTEXT_WINDOW")
+        fi
+        if [ -n "${DSH_DEFAULT_MAX_TOKENS:-}" ]; then
+            model_args+=(--default-max-tokens "$DSH_DEFAULT_MAX_TOKENS")
         fi
         if node /dsh-models.mjs "${model_args[@]}" > "$patch_tmp"; then
             mv "$patch_tmp" "$patch"
